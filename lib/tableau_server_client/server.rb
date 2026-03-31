@@ -6,25 +6,25 @@ require 'logger'
 
 module TableauServerClient
   class Server
-
-    #Implement for_token
-    #def for_token(token)
-
-    def initialize(server_url, username, password,
-                   content_url: "", api_version: "3.1", token_lifetime: 240,
-                   log_level: :info, impersonation_username: nil)
+    def initialize(server_url,
+                   content_url: "", api_version: "3.14", token_lifetime: 240,
+                   log_level: :info, impersonation_username: nil,
+                   pat_name: nil, pat_secret: nil,
+                   username: nil, password: nil)
       @server_url = server_url
-      @username = username
-      @password = password
       @content_url = content_url
       @api_version = api_version
       @token_lifetime = token_lifetime
       @logger = ::Logger.new(STDOUT)
       @logger.level = ::Logger.const_get(log_level.upcase.to_sym)
       @impersonation_username = impersonation_username
+      @pat_name = pat_name
+      @pat_secret = pat_secret
+      @username = username
+      @password = password
     end
 
-    attr_reader :server_url, :username, :content_url, :api_version, :token_lifetime, :logger, :impersonation_username
+    attr_reader :server_url, :content_url, :api_version, :token_lifetime, :logger, :impersonation_username
 
     def sites
       client.get_collection(Resources::Site.location(path)).map {|s|
@@ -33,11 +33,11 @@ module TableauServerClient
     end
 
     def site(id)
-      sites.select { |s| s.id == id }.first
+      client.get(Resources::Site.location(path, id))
     end
 
     def site_by_name(site_name)
-      sites.select { |s| s.name == site_name }.first
+      client.get(Resources::Site.location(path, site_name), key: 'name')
     end
 
     def full_site(id)
@@ -54,14 +54,14 @@ module TableauServerClient
 
     private
 
-    attr_reader :password
-
     def client
       @client ||= client_for_site(content_url)
     end
 
-    def client_for_site(_content_url)
-      Client.new(server_url, username, password, _content_url, api_version, token_lifetime, @logger, impersonation_user_id)
+    def client_for_site(content_url)
+      Client.new(server_url, content_url, api_version, token_lifetime, @logger, impersonation_user_id,
+                 pat_name: @pat_name, pat_secret: @pat_secret,
+                 username: @username, password: @password)
     end
 
     def site_id
@@ -77,11 +77,13 @@ module TableauServerClient
       return nil unless impersonation_username
       user = admin_client.get(Resources::Site.location(path, site_id)).users(filter: ["name:eq:#{impersonation_username}"]).first
       return @impersonation_user_id = user.id if user
-      raise TableauServerClientError.new("User '#{username}' not found.")
+      raise TableauServerClientError.new("User '#{impersonation_username}' not found.")
     end
 
     def admin_client
-      @admin_client ||= Client.new(server_url, username, password, content_url, api_version, token_lifetime, @logger, nil)
+      @admin_client ||= Client.new(server_url, content_url, api_version, token_lifetime, @logger, nil,
+                                   pat_name: @pat_name, pat_secret: @pat_secret,
+                                   username: @username, password: @password)
     end
 
   end

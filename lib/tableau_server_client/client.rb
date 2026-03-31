@@ -14,15 +14,27 @@ module TableauServerClient
   class Client
     include RequestBuilder
 
-    def initialize(server_url, username, password, content_url, api_version, token_lifetime, logger, impersonation_user_id)
+    def initialize(server_url, content_url, api_version, token_lifetime, logger, impersonation_user_id,
+                   pat_name: nil, pat_secret: nil,
+                   username: nil, password: nil)
       @server_url = server_url
-      @username = username
-      @password = password
       @content_url = content_url
       @api_version = api_version
       @token_lifetime = token_lifetime
       @logger = logger
       @impersonation_user_id = impersonation_user_id
+      @pat_name = pat_name
+      @pat_secret = pat_secret
+      @username = username
+      @password = password
+
+      if @pat_name && @pat_secret
+        @auth_type = :pat
+      elsif @username && @password
+        @auth_type = :password
+      else
+        raise ArgumentError, "Either PAT credentials or username/password must be provided"
+      end
     end
 
     attr_reader :content_url, :username, :api_version, :token_lifetime, :logger, :impersonation_user_id
@@ -36,14 +48,14 @@ module TableauServerClient
       req_url = request_url(resource_location.path, resource_location.query_params)
       response = session.get req_url.to_s
       TableauServerClient::PaginatableResponse.new(self, req_url, response).each_body do |b|
-        resource_location.klass.from_collection_response(self, resource_location.path, b) {|r| yield r }
+        resource_location.klass.from_collection_response(self, resource_location.path, b) { |r| yield r }
       end
     end
 
-    def get(resource_location)
-      req_url = request_url(resource_location.path)
+    def get(resource_location, query_params={})
+      req_url = request_url(resource_location.path, query_params)
       response = session.get req_url.to_s
-      xml =  Nokogiri::XML(response.body).xpath("//xmlns:tsResponse").children.first
+      xml = Nokogiri::XML(response.body).xpath("//xmlns:tsResponse").children.first
       resource_location.klass.from_response(self, resource_location.path, xml)
     end
 
@@ -114,12 +126,43 @@ module TableauServerClient
     end
 
     def signin
-      request = request_body {|b|
+      case @auth_type
+      when :pat
+        signin_with_pat
+      when :password
+        signin_with_password
+      else
+        raise TableauServerClientError, "Unknown authentication type: #{@auth_type}"
+      end
+    end
+
+    def signin_with_password
+      request = request_body { |b|
         b.credentials(name: username, password: password) {
           b.site(contentUrl: content_url)
           b.user(id: impersonation_user_id) if impersonation_user_id
         }
       }
+      post_signin(request)
+    end
+
+    def signin_with_pat
+      if impersonation_user_id
+        raise TableauServerClientError, "Impersonation is not supported with PAT authentication"
+      end
+
+      request = request_body { |b|
+        b.credentials(
+          personalAccessTokenName: @pat_name,
+          personalAccessTokenSecret: @pat_secret
+        ) {
+          b.site(contentUrl: content_url)
+        }
+      }
+      post_signin(request)
+    end
+
+    def post_signin(request)
       # POST without Token
       res = faraday.post do |req|
         req.url request_url("auth/signin").to_s
@@ -129,7 +172,10 @@ module TableauServerClient
     end
 
     def faraday
-      @faraday ||= Faraday.new(request: {params_encoder: EmptyEncoder.new}, headers: {'Content-Type' => 'application/xml'}) do |f|
+      @faraday ||= Faraday.new(
+        request: { params_encoder: EmptyEncoder.new },
+        headers: { 'Content-Type' => 'application/xml' },
+      ) do |f|
         f.response :raise_error
         f.response :logger, logger
         f.adapter Faraday.default_adapter
@@ -138,11 +184,11 @@ module TableauServerClient
 
     class EmptyEncoder
       def encode(hash)
-        hash.keys.map {|k| "#{k}=#{hash[k]}" }.join('&')
+        hash.keys.map { |k| "#{k}=#{hash[k]}" }.join('&')
       end
 
       def decode(str)
-        str.split('&').map {|p| p.split('=') }.to_h
+        str.split('&').map { |p| p.split('=') }.to_h
       end
     end
 
